@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [UNRELEASED]
 
+ * CI: the self-scan uses the `belay_main` Portage action and submits to Belay, passing the `DEPLOY_WEBHOOK_AUTH_HEADER` secret
+ * CI: added `.gitleaks.toml`, which keeps the default rules and skips only the sample reports `test/gitleaks-report.json` and `test/semgrep-sast-report.json` (OWASP Juice Shop findings with fake secrets)
  * Added `gatecheck config fetch` to download and strictly verify a configuration file from a URL, with the credential read from an environment variable
  * Added optional `build.publishedImage`, `build.imageDigest` and `build.imageVerification` manifest fields (`--build-published-image`, `--build-image-digest`, `--build-image-verification`)
  * Added `grype.severityLimit.negligible` and `grype.severityLimit.unknown` limits (disabled by default)
