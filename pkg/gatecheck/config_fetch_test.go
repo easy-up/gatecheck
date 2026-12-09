@@ -110,6 +110,52 @@ func TestFetchConfig_FailClosed(t *testing.T) {
 	}
 }
 
+func TestFetchConfig_ErrorReason(t *testing.T) {
+	const prefix = "returned status 401"
+	long := strings.Repeat("x", 400)
+	cases := []struct {
+		name string
+		body string
+		want string // expected text after "returned status 401"
+	}{
+		{name: "json-error", body: `{"error":"This deploy token expired on 2026-12-03 (UTC)."}`, want: ": This deploy token expired on 2026-12-03 (UTC)."},
+		{name: "json-message", body: `{"message":"token revoked"}`, want: ": token revoked"},
+		{name: "error-before-message", body: `{"message":"second","error":"first"}`, want: ": first"},
+		{name: "empty-error-uses-message", body: `{"error":" ","message":"fallback"}`, want: ": fallback"},
+		{name: "non-string-error", body: `{"error":{"code":7}}`, want: ""},
+		{name: "plain-text", body: "token expired", want: ""},
+		{name: "html", body: "<html><body>login</body></html>", want: ""},
+		{name: "json-array", body: `["error"]`, want: ""},
+		{name: "empty", body: "", want: ""},
+		{name: "multi-line-and-control", body: `{"error":"line one\r\n\tline two\u001b[31m red\u0000\u202e end"}`, want: ": line one line two [31m red end"},
+		{name: "capped", body: `{"error":"` + long + `"}`, want: ": " + long[:maxFetchErrorReasonLength] + "..."},
+		{name: "body-over-read-limit", body: `{"error":"` + strings.Repeat("x", 2*maxFetchErrorBodySize) + `"}`, want: ""},
+		{name: "echoes-credential", body: `{"error":"token ` + fetchTestToken + ` is expired"}`, want: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			_, err := FetchConfig(context.Background(), FetchConfigOptions{
+				URL:           server.URL,
+				Authorization: AuthorizationFromToken(fetchTestToken),
+			})
+			if err == nil {
+				t.Fatal("want error")
+			}
+			want := "config fetch: " + server.URL + " " + prefix + tc.want
+			if err.Error() != want {
+				t.Fatalf("want %q, got %q", want, err.Error())
+			}
+		})
+	}
+}
+
 func TestFetchConfig_JSONBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"version":"1","gitleaks":{"limitEnabled":true}}`))

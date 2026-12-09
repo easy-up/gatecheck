@@ -3,6 +3,7 @@ package gatecheck
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,6 +23,12 @@ const MaxFetchedConfigSize = 1 << 20
 
 // DefaultConfigFetchTimeout is used when FetchConfigOptions.Timeout is zero
 const DefaultConfigFetchTimeout = 30 * time.Second
+
+// maxFetchErrorBodySize bounds how much of a non-2xx response body is read to find the server's reason
+const maxFetchErrorBodySize = 1 << 10
+
+// maxFetchErrorReasonLength caps the server's reason in an error message, in characters
+const maxFetchErrorReasonLength = 300
 
 // FetchConfigOptions controls how a remote configuration file is retrieved
 type FetchConfigOptions struct {
@@ -120,6 +128,9 @@ func FetchConfig(ctx context.Context, opts FetchConfigOptions) ([]byte, error) {
 	defer res.Body.Close()
 
 	if res.StatusCode < 200 || res.StatusCode > 299 {
+		if reason := fetchErrorReason(res.Body, opts.Authorization); reason != "" {
+			return nil, fmt.Errorf("config fetch: %s returned status %d: %s", safeURL, res.StatusCode, reason)
+		}
 		return nil, fmt.Errorf("config fetch: %s returned status %d", safeURL, res.StatusCode)
 	}
 
@@ -137,6 +148,43 @@ func FetchConfig(ctx context.Context, opts FetchConfigOptions) ([]byte, error) {
 
 	slog.Debug("fetched config", "url", safeURL, "bytes", len(body))
 	return body, nil
+}
+
+// fetchErrorReason extracts the server's explanation from a non-2xx response body
+//
+// Only a JSON object with a string "error" or "message" field is used, any other body is
+// ignored. The reason is untrusted: it is reduced to a single line of printable characters,
+// capped in length, and dropped entirely if it echoes the credential.
+func fetchErrorReason(body io.Reader, authorization string) string {
+	content, err := io.ReadAll(io.LimitReader(body, maxFetchErrorBodySize))
+	if err != nil {
+		return ""
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(content, &payload); err != nil {
+		return ""
+	}
+	reason, _ := payload["error"].(string)
+	if strings.TrimSpace(reason) == "" {
+		reason, _ = payload["message"].(string)
+	}
+
+	reason = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, reason)
+	reason = strings.Join(strings.Fields(reason), " ")
+
+	if fields := strings.Fields(authorization); len(fields) > 0 && strings.Contains(reason, fields[len(fields)-1]) {
+		return ""
+	}
+
+	if runes := []rune(reason); len(runes) > maxFetchErrorReasonLength {
+		reason = string(runes[:maxFetchErrorReasonLength]) + "..."
+	}
+	return reason
 }
 
 // ValidateConfigBytes strictly decodes a YAML or JSON document into a Config
